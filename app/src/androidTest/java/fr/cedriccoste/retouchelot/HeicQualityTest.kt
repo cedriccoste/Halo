@@ -1,0 +1,39 @@
+package fr.cedriccoste.retouchelot
+
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.Random
+
+@RunWith(AndroidJUnit4::class)
+class HeicQualityTest {
+    private val ins = InstrumentationRegistry.getInstrumentation()
+    private fun log(s: String) { Log.i("HALOTEST", s) }
+
+    /** Qualité de l'encodage HEIC sur une image détaillée. */
+    @Test fun qualite() {
+        val w = 2000; val h = 1500
+        val r = Random(3)
+        val px = IntArray(w * h) { i ->
+            val x = i % w; val y = i / w
+            val v = (128 + 60 * Math.sin(x / 7.0) * Math.cos(y / 11.0) + 30 * Math.sin((x + y) / 90.0) + r.nextInt(9) - 4).toInt().coerceIn(0, 255)
+            (255 shl 24) or (v shl 16) or (((v * 3 / 4) + 40).coerceIn(0, 255) shl 8) or (255 - v)
+        }
+        val b = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        val out = File(ins.targetContext.cacheDir, "q.heic")
+        HeicIo.encode(b, null, false, out)
+        val back = HeicIo.decode(ImageDecoder.createSource(out), 9000)
+        val p2 = IntArray(w * h); back.getPixels(p2, 0, w, 0, 0, w, h)
+        var se = 0.0
+        for (i in px.indices) { val d = ((px[i] shr 8) and 255) - ((p2[i] shr 8) and 255); se += d * d }
+        val psnr = 10 * Math.log10(255.0 * 255.0 / (se / px.size))
+        log("qualité: PSNR=%.1f dB, %d octets (%.2f bit/px)".format(psnr, out.length(), out.length() * 8.0 / px.size))
+        assertTrue(psnr > 34)
+    }
+}

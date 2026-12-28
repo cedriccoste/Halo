@@ -3,6 +3,7 @@ package fr.cedriccoste.retouchelot
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -56,6 +57,7 @@ object PhotoEngine {
     }
 
     private fun load(src: File): Bitmap {
+        if (HeicIo.isHeic(src)) return HeicIo.decode(ImageDecoder.createSource(src), MAX_SIDE)     // déjà redressée
         val opts = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
             inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
@@ -113,10 +115,10 @@ object PhotoEngine {
     }
 
     /**
-     * Calcule la photo `src` avec les réglages de `job` et écrit le JPEG dans `out`.
-     * @return les durées de chaque étape, en millisecondes (pour le diagnostic)
+     * Calcule la photo `src` avec les réglages de `job`.
+     * @return l'image calculée et les durées de chaque étape, en millisecondes (pour le diagnostic)
      */
-    fun render(src: File, job: JSONObject, out: File): String {
+    fun render(src: File, job: JSONObject): Pair<Bitmap, String> {
         val t0 = SystemClock.elapsedRealtime()
         val bmp = load(src)
         val sw = bmp.width
@@ -252,11 +254,12 @@ object PhotoEngine {
             EGL14.eglDestroyContext(dpy, ctx)
         }
 
+        return Pair(outBmp, "px=${sw}x$sh,dec=${t1 - t0},gl=${t2 - t1}")
+    }
+
+    fun writeJpeg(bmp: Bitmap, out: File) {
         BufferedOutputStream(FileOutputStream(out), 1 shl 16).use { o ->
-            if (!outBmp.compress(Bitmap.CompressFormat.JPEG, 95, o)) throw IllegalStateException("compression impossible")
+            if (!bmp.compress(Bitmap.CompressFormat.JPEG, 95, o)) throw IllegalStateException("compression impossible")
         }
-        outBmp.recycle()
-        val t3 = SystemClock.elapsedRealtime()
-        return "px=${sw}x$sh,dec=${t1 - t0},gl=${t2 - t1},jpg=${t3 - t2}"
     }
 }

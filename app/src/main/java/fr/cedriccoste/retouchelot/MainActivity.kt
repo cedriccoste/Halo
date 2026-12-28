@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -288,8 +289,18 @@ class MainActivity : ComponentActivity() {
         return out.toString()
     }
 
+    /** La WebView ne lit pas le HEIC : on lui sert la photo convertie à la volée (le fichier n'est pas modifié). */
+    private fun heicAsJpeg(src: ImageDecoder.Source, maxSide: Int, quality: Int): ByteArray {
+        val bmp = HeicIo.decode(src, maxSide)
+        val bos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+        bmp.recycle()
+        return bos.toByteArray()
+    }
+
     /** Photo à la taille de l'écran (décodage réduit, redressée) pour la visionneuse : rapide même à 50 Mpx. */
     private fun viewJpeg(uri: Uri): ByteArray? {
+        if (HeicIo.isHeic(contentResolver.openInputStream(uri))) return heicAsJpeg(ImageDecoder.createSource(contentResolver, uri), 2400, 90)
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
         if (o.outWidth <= 0) return null
@@ -461,7 +472,9 @@ class MainActivity : ComponentActivity() {
         try {
             val src = ExifInterface(from.absolutePath)
             val dst = ExifInterface(to.absolutePath)
-            for (tag in exifTags) src.getAttribute(tag)?.let { dst.setAttribute(tag, it) }
+            // second lecteur (celui d'Android) : il comprend certains fichiers que le premier lit à moitié (lieu manquant)
+            val alt = try { android.media.ExifInterface(from.absolutePath) } catch (_: Exception) { null }
+            for (tag in exifTags) (src.getAttribute(tag) ?: alt?.getAttribute(tag))?.let { dst.setAttribute(tag, it) }
             dst.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
             dst.setAttribute(ExifInterface.TAG_SOFTWARE, "Halo")
             dst.saveAttributes()
@@ -477,12 +490,60 @@ class MainActivity : ComponentActivity() {
         doSaveBytes(id, Base64.decode(b64, Base64.DEFAULT), mode)
 
     private fun doSaveBytes(id: String, bytes: ByteArray, mode: String): String =
-        saveWith(id, mode) { tmp, _ -> tmp.writeBytes(bytes) }
+        saveWith(id, mode) { _ ->
+            Rendered({ it.writeBytes(bytes) }, { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw IllegalStateException("image illisible") })
+        }
+
+    /** Une photo calculée, qu'on peut écrire en JPEG ou récupérer en image pour l'encoder en HEIC. */
+    private class Rendered(val writeJpeg: (File) -> Unit, val bitmap: () -> Bitmap)
+
+    /** Pourquoi la dernière photo HEIC n'a pas pu être réécrite dans son format (affiché par l'éditeur). */
+    @Volatile private var heicError = ""
+
+    private fun hasPlace(f: File): Boolean = try {
+        ExifInterface(f.absolutePath).latLong != null || android.media.ExifInterface(f.absolutePath).getLatLong(FloatArray(2))
+    } catch (_: Exception) { false }
+
+    /** Réécrit la photo HEIC dans son format, avec date, lieu et appareil. Contrôlé avant de remplacer l'originale. */
+    private fun encodeHeic(bmp: Bitmap, original: File, id: String): File {
+        val out = File(cacheDir, "out_$id.heic")
+        val carrier = File(cacheDir, "exif_$id.jpg")
+        try {
+            val dot = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+            PhotoEngine.writeJpeg(dot, carrier)
+            dot.recycle()
+            copyExif(original, carrier)
+            // le bloc EXIF est préparé dans un minuscule JPEG : on y inscrit les vraies dimensions de la photo
+            ExifInterface(carrier.absolutePath).apply {
+                val w = (bmp.width and 1.inv()).toString()
+                val h = (bmp.height and 1.inv()).toString()
+                setAttribute(ExifInterface.TAG_IMAGE_WIDTH, w)
+                setAttribute(ExifInterface.TAG_IMAGE_LENGTH, h)
+                setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, w)
+                setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, h)
+                saveAttributes()
+            }
+            HeicIo.encode(bmp, HeicIo.exifBlock(carrier), hasPlace(original), out)
+            return out
+        } catch (e: Throwable) {
+            out.delete()
+            throw e
+        } finally {
+            carrier.delete()
+        }
+    }
 
     /** Taille de la photo telle que le moteur natif la calculera (redressée, limitée à 8192 px). "0,0" = pas prise en charge. */
     private fun plannedSize(id: String): String {
         val uri = uriFor(id)
-        if (contentResolver.getType(uri) != "image/jpeg") return "0,0"
+        val mime = contentResolver.getType(uri)
+        if (mime != "image/jpeg" && !HeicIo.isHeicMime(mime)) return "0,0"
+        val bk = findBackup(id)
+        if (HeicIo.isHeic(bk?.inputStream() ?: contentResolver.openInputStream(uri))) {
+            val sz = HeicIo.size(if (bk != null) ImageDecoder.createSource(bk) else ImageDecoder.createSource(contentResolver, uri))
+            val (w, h) = HeicIo.fit(sz.width, sz.height, PhotoEngine.MAX_SIDE)
+            return "$w,$h"
+        }
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         val orientation: Int
         val backup = findBackup(id)
@@ -499,21 +560,36 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Enregistre une photo retouchée : `produce` écrit le JPEG dans un fichier temporaire
-     * (à partir de l'originale sauvegardée), puis on recopie date/lieu et on remplace ou on copie.
+     * Enregistre une photo retouchée : `produce` la calcule à partir de l'originale sauvegardée,
+     * puis on recopie date/lieu et on remplace (dans le même format) ou on crée une copie JPEG.
      */
-    private fun saveWith(id: String, mode: String, produce: (File, File) -> Unit): String {
+    private fun saveWith(id: String, mode: String, produce: (File) -> Rendered): String {
         val uri = uriFor(id)
         val name = queryString(uri, MediaStore.Images.Media.DISPLAY_NAME) ?: "photo_$id.jpg"
         val mime = queryString(uri, MediaStore.Images.Media.MIME_TYPE) ?: "image/jpeg"
         val original = ensureBackup(id, uri, name)
-        val tmp = File(cacheDir, "out_$id.jpg")
-        produce(tmp, original)
-        copyExif(original, tmp)
+        val rendered = produce(original)
+        heicError = ""
 
-        // un fichier HEIC/PNG ne peut pas recevoir un JPEG : on crée une copie à la place
+        if (mode == "replace" && HeicIo.isHeicMime(mime)) {
+            val heic = try { encodeHeic(rendered.bitmap(), original, id) } catch (e: Throwable) {
+                heicError = (e.message ?: e.javaClass.simpleName).replace(Regex("[|,=]"), " ").take(120)
+                null
+            }
+            if (heic != null) try {
+                contentResolver.openOutputStream(uri, "wt")?.use { o -> heic.inputStream().use { it.copyTo(o) } }
+                    ?: throw IllegalStateException("écriture impossible")
+                return "ok"
+            } finally { heic.delete() }
+            // encodage HEIC refusé par le téléphone : l'originale reste intacte, on enregistre une copie JPEG
+        }
+
+        val tmp = File(cacheDir, "out_$id.jpg")
+        // un PNG ou un HEIC ne peut pas recevoir un JPEG : on crée une copie à la place
         val replace = mode == "replace" && (mime == "image/jpeg" || mime == "image/jpg")
         try {
+            rendered.writeJpeg(tmp)
+            copyExif(original, tmp)
             if (replace) {
                 contentResolver.openOutputStream(uri, "wt")?.use { o -> tmp.inputStream().use { it.copyTo(o) } }
                     ?: throw IllegalStateException("écriture impossible")
@@ -677,12 +753,17 @@ class MainActivity : ComponentActivity() {
                         val bytes = viewJpeg(uri) ?: return notFound()
                         WebResourceResponse("image/jpeg", null, ByteArrayInputStream(bytes))
                     }
-                    "orig" -> {
-                        val b = findBackup(id)
-                        if (b != null) WebResourceResponse("image/jpeg", null, b.inputStream())
+                    // full/orig : pleine résolution ; prev/prevorig : aperçu de l'éditeur (réduit seulement pour le HEIC)
+                    "orig", "full", "prev", "prevorig" -> {
+                        val b = if (kind == "orig" || kind == "prevorig") findBackup(id) else null
+                        val small = kind.startsWith("prev")
+                        if (HeicIo.isHeic(b?.inputStream() ?: contentResolver.openInputStream(uri))) {
+                            val src = if (b != null) ImageDecoder.createSource(b) else ImageDecoder.createSource(contentResolver, uri)
+                            val jpeg = heicAsJpeg(src, if (small) 2400 else PhotoEngine.MAX_SIDE, if (small) 92 else 97)
+                            WebResourceResponse("image/jpeg", null, ByteArrayInputStream(jpeg))
+                        } else if (b != null) WebResourceResponse("image/jpeg", null, b.inputStream())
                         else WebResourceResponse(contentResolver.getType(uri) ?: "image/jpeg", null, contentResolver.openInputStream(uri))
                     }
-                    "full" -> WebResourceResponse(contentResolver.getType(uri) ?: "image/jpeg", null, contentResolver.openInputStream(uri))
                     else -> notFound()
                 }
             } catch (e: Exception) {
@@ -761,8 +842,19 @@ class MainActivity : ComponentActivity() {
                 val t0 = android.os.SystemClock.elapsedRealtime()
                 val r = try {
                     var tm = ""
-                    val res = saveWith(id, mode) { tmp, original -> tm = PhotoEngine.render(original, job, tmp) }
-                    "$res|$tm,all=${android.os.SystemClock.elapsedRealtime() - t0}"
+                    var t1 = 0L
+                    var bmp: Bitmap? = null
+                    val res = try {
+                        saveWith(id, mode) { original ->
+                            val (b, t) = PhotoEngine.render(original, job)
+                            tm = t
+                            bmp = b
+                            t1 = android.os.SystemClock.elapsedRealtime()
+                            Rendered({ PhotoEngine.writeJpeg(b, it) }, { b })
+                        }
+                    } finally { bmp?.recycle() }
+                    val t2 = android.os.SystemClock.elapsedRealtime()
+                    "$res|$tm,enc=${t2 - t1},all=${t2 - t0}" + (if (heicError.isNotEmpty()) ",err=$heicError" else "")
                 } catch (e: Throwable) {
                     "err:" + (e.message ?: e.javaClass.simpleName)
                 }
