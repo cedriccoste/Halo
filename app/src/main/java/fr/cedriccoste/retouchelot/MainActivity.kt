@@ -472,7 +472,9 @@ class MainActivity : ComponentActivity() {
         try {
             val src = ExifInterface(from.absolutePath)
             val dst = ExifInterface(to.absolutePath)
-            for (tag in exifTags) src.getAttribute(tag)?.let { dst.setAttribute(tag, it) }
+            // second lecteur (celui d'Android) : il comprend certains fichiers que le premier lit à moitié (lieu manquant)
+            val alt = try { android.media.ExifInterface(from.absolutePath) } catch (_: Exception) { null }
+            for (tag in exifTags) (src.getAttribute(tag) ?: alt?.getAttribute(tag))?.let { dst.setAttribute(tag, it) }
             dst.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
             dst.setAttribute(ExifInterface.TAG_SOFTWARE, "Halo")
             dst.saveAttributes()
@@ -498,7 +500,9 @@ class MainActivity : ComponentActivity() {
     /** Pourquoi la dernière photo HEIC n'a pas pu être réécrite dans son format (affiché par l'éditeur). */
     @Volatile private var heicError = ""
 
-    private fun latLong(f: File): DoubleArray? = try { ExifInterface(f.absolutePath).latLong } catch (_: Exception) { null }
+    private fun hasPlace(f: File): Boolean = try {
+        ExifInterface(f.absolutePath).latLong != null || android.media.ExifInterface(f.absolutePath).getLatLong(FloatArray(2))
+    } catch (_: Exception) { false }
 
     /** Réécrit la photo HEIC dans son format, avec date, lieu et appareil. Contrôlé avant de remplacer l'originale. */
     private fun encodeHeic(bmp: Bitmap, original: File, id: String): File {
@@ -509,7 +513,7 @@ class MainActivity : ComponentActivity() {
             PhotoEngine.writeJpeg(dot, carrier)
             dot.recycle()
             copyExif(original, carrier)
-            HeicIo.encode(bmp, HeicIo.exifBlock(carrier), latLong(original) != null, out)
+            HeicIo.encode(bmp, HeicIo.exifBlock(carrier), hasPlace(original), out)
             return out
         } catch (e: Throwable) {
             out.delete()
