@@ -815,7 +815,8 @@ async function decode(blob, maxSide) {
   return bmp;
 }
 async function fetchBlob(url) { const r = await fetch(url); if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); }
-async function sourceBlob(p) { if (p.file) return p.file; return fetchBlob('/media/' + (p.useBackup ? 'orig' : 'full') + '/' + p.id + '?v=' + (p.v || 0)); }
+// small : pour l'aperçu à l'écran (Android convertit les HEIC, que la WebView ne sait pas lire)
+async function sourceBlob(p, small) { if (p.file) return p.file; return fetchBlob('/media/' + (small ? (p.useBackup ? 'prevorig' : 'prev') : (p.useBackup ? 'orig' : 'full')) + '/' + p.id + '?v=' + (p.v || 0)); }
 const isVid = p => !!p && p.kind === 'video';
 const curOrder = () => S.kind === 'video' ? S.vorder : S.order;
 const fmtDur = ms => { const t = Math.round(ms / 1000); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
@@ -839,7 +840,7 @@ async function grabFrame(url) {
 async function ensureThumb(p) {
   if (p.thumb) return p.thumb;
   if (isVid(p) && (p.file || p.useBackup)) { p.thumb = await grabFrame(videoUrl(p)); return p.thumb; }
-  const blob = p.file ? p.file : await fetchBlob('/media/' + (p.useBackup ? 'orig' : 'thumb') + '/' + p.id + '?v=' + (p.v || 0));
+  const blob = p.file ? p.file : await fetchBlob('/media/' + (p.useBackup ? 'prevorig' : 'thumb') + '/' + p.id + '?v=' + (p.v || 0));
   p.thumb = await decode(blob, 480);
   return p.thumb;
 }
@@ -1265,7 +1266,7 @@ async function selectPhoto(i) {
   if (!p.preview) {
     try {
       const want = Math.min(2048, Math.round(Math.max(innerWidth, innerHeight) * (devicePixelRatio || 1)));
-      p.preview = await decode(await sourceBlob(p), Math.max(1024, want));
+      p.preview = await decode(await sourceBlob(p, true), Math.max(1024, want));
     } catch (e) { console.warn(e); }
   }
   // ne garder que quelques aperçus en mémoire
@@ -1871,7 +1872,8 @@ async function nativeRenderSave(p, mode) {
   if (!r.startsWith('ok')) throw new Error(r.replace(/^err:/, ''));
   const [res, tm] = r.split('|');
   markSaved(p, res);
-  for (const kv of (tm || '').split(',')) { const [k, v] = kv.split('='); if (k === 'px') diag.px = v; else if (k) diag[k] = (diag[k] || 0) + (+v || 0); }
+  if (mode === 'replace' && res === 'ok:copy') diag.copies = (diag.copies || 0) + 1;
+  for (const kv of (tm || '').split(',')) { const [k, v] = kv.split('='); if (k === 'px') diag.px = v; else if (k === 'err') diag.err = v; else if (k) diag[k] = (diag[k] || 0) + (+v || 0); }
   diag.n++;
   return res;
 }
@@ -1912,7 +1914,7 @@ async function saveAll(list, mode) {
     show(); await tick();
     if (A && A.renderSave && !nativeBroken) {
       try { if (await nativeRenderSave(p, mode)) { done++; continue; } }
-      catch (e) { console.warn('moteur natif', e); nativeBroken = String(e.message || e); }   // on repasse par l'ancien chemin
+      catch (e) { console.warn('moteur natif', e); if (!/\.hei[cf]$/i.test(p.name || '')) nativeBroken = String(e.message || e); }   // on repasse par l'ancien chemin
     }
     try {
       const d = nextDec || startDecode(p); nextDec = null;
@@ -1932,9 +1934,12 @@ async function saveAll(list, mode) {
   else {
     const s1 = x => String(Math.round(x / 100) / 10).replace('.', ',') + ' s';
     let more = '';
-    if (diag.n) more = `\n${diag.px} · lecture ${s1(diag.dec)} · calcul ${s1(diag.gl)} · compression ${s1(diag.jpg)} · écriture ${s1(diag.all - diag.dec - diag.gl - diag.jpg)}`;
+    if (diag.n) more = `\n${diag.px} · lecture ${s1(diag.dec)} · calcul ${s1(diag.gl)} · enregistrement ${s1(diag.enc)}`;
     else if (nativeBroken) more = '\nMoteur de secours (' + nativeBroken + ')';
-    toast(`${list.length} photo${list.length > 1 ? 's' : ''} enregistrée${list.length > 1 ? 's' : ''} en ${String(secs).replace('.', ',')} s ✓` + more, more ? 9000 : 3500);
+    if (diag.copies) {                                   // format non réinscriptible (PNG…) ou HEIC refusé par le téléphone
+      const n = diag.copies;
+      sheet(`<h2>${n > 1 ? n + ' photos enregistrées' : 'Photo enregistrée'} en copie</h2><p>${n > 1 ? 'Ces photos ne pouvaient pas être remplacées dans leur format : les versions retouchées sont' : 'Cette photo ne pouvait pas être remplacée dans son format : la version retouchée est'} en JPEG dans le dossier Images › Retouches. ${n > 1 ? "Les originales n'ont" : "L'originale n'a"} pas été ${n > 1 ? 'touchées' : 'touchée'}.</p>${diag.err ? `<p class="note">Détail : ${diag.err.replace(/</g, '&lt;')}</p>` : ''}<div class="srow"><button class="btn primary" onclick="closeSheet()">OK</button></div>`);
+    } else toast(`${list.length} photo${list.length > 1 ? 's' : ''} enregistrée${list.length > 1 ? 's' : ''} en ${String(secs).replace('.', ',')} s ✓` + more, more ? 9000 : 3500);
   }
   return !errors.length;
 }
