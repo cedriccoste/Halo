@@ -19,7 +19,7 @@ class ExifTest {
     private fun log(s: String) { Log.i("HALOTEST", s) }
 
     @Test fun exif() {
-        for (n in listOf("iphone.heic", "v2.heic", "v3.heic", "gps.jpg", "gps1.jpg")) {
+        for (n in listOf("iphone.heic", "v2.heic", "v3.heic", "gps.jpg", "gps1.jpg", "pil.jpg")) {
             val f = File(ins.targetContext.cacheDir, n)
             ins.context.assets.open(n).use { i -> f.outputStream().use { i.copyTo(it) } }
             val e = ExifInterface(f.absolutePath)
@@ -28,6 +28,18 @@ class ExifTest {
             if (n.endsWith("heic")) MediaMetadataRetriever().let { it.setDataSource(f.absolutePath); m = " offset=" + it.extractMetadata(33) + " long=" + it.extractMetadata(34); it.release() }
             log("$n androidx ref=${e.getAttribute("GPSLatitudeRef")} lat=${e.getAttribute("GPSLatitude")} ll=${e.latLong?.joinToString()} | android ref=${a.getAttribute("GPSLatitudeRef")} lat=${a.getAttribute("GPSLatitude")}$m taille=${f.length()}")
         }
+    }
+
+    @Test fun ecriture() {
+        val f = File(ins.targetContext.cacheDir, "w.jpg")
+        fun neuf() { val b = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888); PhotoEngine.writeJpeg(b, f) }
+        fun lire(t: String) {
+            val e = ExifInterface(f.absolutePath); val a = android.media.ExifInterface(f.absolutePath)
+            log("$t : androidx ll=${e.latLong?.joinToString()} brut=${e.getAttribute("GPSLatitude")} | android ref=${a.getAttribute("GPSLatitudeRef")} lat=${a.getAttribute("GPSLatitude")} date=${a.getAttribute("DateTimeOriginal")}")
+        }
+        neuf(); ExifInterface(f.absolutePath).apply { setLatLong(43.2, 3.1); saveAttributes() }; lire("androidx setLatLong")
+        neuf(); android.media.ExifInterface(f.absolutePath).apply { setAttribute("GPSLatitude", "43/1,11/1,300/100"); setAttribute("GPSLatitudeRef", "N"); setAttribute("GPSLongitude", "3/1,0/1,1200/100"); setAttribute("GPSLongitudeRef", "E"); saveAttributes() }; lire("android setAttribute")
+        neuf(); ExifInterface(f.absolutePath).apply { setAttribute("GPSLatitude", "43/1,11/1,300/100"); setAttribute("GPSLatitudeRef", "N"); setAttribute("GPSLongitude", "3/1,0/1,1200/100"); setAttribute("GPSLongitudeRef", "E"); setAttribute("DateTimeOriginal", "2024:06:15 14:30:00"); saveAttributes() }; lire("androidx setAttribute")
     }
 
     /** Qualité de l'encodage HEIC sur une image détaillée. */

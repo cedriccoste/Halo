@@ -32,6 +32,8 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
             adb logcat -c
-            ./gradlew connectedDebugAndroidTest --no-daemon || touch failed
+            ./gradlew connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.class=fr.cedriccoste.retouchelot.ExifTest || touch failed
+            adb shell log -t HALOTEST 'version 1.4.1 ---'
+            ./gradlew connectedDebugAndroidTest --no-daemon -PexifV=1.4.1 -Pandroid.testInstrumentationRunnerArguments.class=fr.cedriccoste.retouchelot.ExifTest || touch failed
             adb logcat -d | grep -E "HALOTEST|TestRunner|HeifWriter|HeifEncoder|AndroidRuntime" | tail -120
             test ! -f failed
