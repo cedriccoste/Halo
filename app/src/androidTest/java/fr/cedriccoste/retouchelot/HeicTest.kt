@@ -137,6 +137,7 @@ class HeicTest {
         }
         val taken = ctx.contentResolver.query(uri, arrayOf(MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.WIDTH, MediaStore.Images.Media.HEIGHT), null, null, null)!!.use { it.moveToFirst(); "${it.getLong(0)} ${it.getInt(1)}x${it.getInt(2)}" }
         log("galerie Android: date=$taken")
+        assertEquals("1718454600000 1512x2016", taken)
 
         // 4. réouverture : on repart de l'originale
         val again = run("const p = S.all.get('$id'); const b = await decode(await sourceBlob(p, true), 1024); return p.useBackup + ' ' + b.width + 'x' + b.height;")

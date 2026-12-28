@@ -513,6 +513,16 @@ class MainActivity : ComponentActivity() {
             PhotoEngine.writeJpeg(dot, carrier)
             dot.recycle()
             copyExif(original, carrier)
+            // le bloc EXIF est préparé dans un minuscule JPEG : on y inscrit les vraies dimensions de la photo
+            ExifInterface(carrier.absolutePath).apply {
+                val w = (bmp.width and 1.inv()).toString()
+                val h = (bmp.height and 1.inv()).toString()
+                setAttribute(ExifInterface.TAG_IMAGE_WIDTH, w)
+                setAttribute(ExifInterface.TAG_IMAGE_LENGTH, h)
+                setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, w)
+                setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, h)
+                saveAttributes()
+            }
             HeicIo.encode(bmp, HeicIo.exifBlock(carrier), hasPlace(original), out)
             return out
         } catch (e: Throwable) {

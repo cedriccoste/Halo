@@ -27,6 +27,7 @@ UTILISATION
 - Enregistrer > « Remplacer les originales » : une seule confirmation Android pour tout le lot.
   Nom, date, lieu GPS et appareil sont conservés. Les originales sont gardées 30 jours
   (bouton « Restaurer » sur l'écran des photos).
+- Photos HEIC : prises en charge. Remplacées, elles restent en HEIC ; en mode copie, la copie est en JPEG.
 
 ASTUCE ANTI-DOUBLONS GOOGLE PHOTOS
 - Google Photos > Paramètres > Sauvegarde : « Wi-Fi uniquement ». Retouche tes photos avant de
