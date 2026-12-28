@@ -91,7 +91,7 @@ class HeicTest {
         val before = File(ctx.cacheDir, "avant.heic").apply { writeBytes(bytes) }
         val uri = insert(bytes, "IMG_${System.currentTimeMillis()}.HEIC")
         val id = ContentUris.parseId(uri).toString()
-        log("mime=" + ctx.contentResolver.getType(uri) + " exif source: orientation=" + ExifInterface(before.absolutePath).getAttribute(ExifInterface.TAG_ORIENTATION) + " gps=" + ExifInterface(before.absolutePath).latLong?.joinToString())
+        log("mime=" + ctx.contentResolver.getType(uri) + " exif source: orientation=" + ExifInterface(before.absolutePath).getAttribute(ExifInterface.TAG_ORIENTATION) + " date=" + ExifInterface(before.absolutePath).getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) + " gpsbrut=" + ExifInterface(before.absolutePath).getAttribute(ExifInterface.TAG_GPS_LATITUDE) + " gps=" + ExifInterface(before.absolutePath).latLong?.joinToString())
 
         val sc = ActivityScenario.launch(MainActivity::class.java)
         sc.onActivity { web = it.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as WebView }
